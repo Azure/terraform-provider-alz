@@ -114,9 +114,7 @@ func (p *AlzProvider) Configure(ctx context.Context, req provider.ConfigureReque
 	configureDefaults(ctx, &data)
 
 	authOptions, err := data.AuthOption(ctx, azcore.ClientOptions{
-		Retry: policy.RetryOptions{
-			MaxRetries: math.MaxInt16,
-		},
+		Retry: authRetryOptions(&data),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to configure cloud environment", err.Error())
@@ -375,6 +373,18 @@ func configureAlzLib(token azcore.TokenCredential, data AlzModel, cloudConfig cl
 	alz.AddPolicyClient(cf)
 
 	return alz, diags
+}
+
+// authRetryOptions returns the retry options for the requests that acquire tokens.
+func authRetryOptions(data *AlzModel) policy.RetryOptions {
+	// An unavailable managed identity endpoint also returns errors that are retried. Use the SDK's limits,
+	// which azidentity sets for that endpoint, so that authentication fails before the read times out.
+	if data.UseMSI.ValueBool() {
+		return policy.RetryOptions{}
+	}
+
+	// Otherwise, retry until the context's deadline.
+	return policy.RetryOptions{MaxRetries: math.MaxInt16}
 }
 
 // configureDefaults sets default values if they aren't already set.

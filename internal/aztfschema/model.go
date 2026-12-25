@@ -226,6 +226,7 @@ func (m *AuthModel) AuthOption(ctx context.Context, opts azcore.ClientOptions) (
 		UseAzureCLI:                m.UseCLI.ValueBool(),
 		UseClientCert:              true,
 		UseClientSecret:            true,
+		UseMSI:                     m.UseMSI.ValueBool(),
 		UseOIDCToken:               m.UseOIDC.ValueBool(),
 		UseOIDCTokenFile:           m.UseOIDC.ValueBool() || m.UseAKSWorkloadIdentity.ValueBool(),
 		UseOIDCTokenRequest:        m.UseOIDC.ValueBool(),
