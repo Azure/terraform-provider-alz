@@ -4,15 +4,25 @@
 package provider
 
 import (
+	"context"
+	"fmt"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/entrauth/aztfauth"
 	"github.com/Azure/terraform-provider-alz/internal/aztfschema"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // testAccProtoV6ProviderFactories are used to instantiate a provider during
@@ -260,4 +270,53 @@ func TestListElementsToStrings(t *testing.T) {
 	list = []attr.Value{basetypes.NewStringValue("value1"), types.NumberValue(big.NewFloat(1.0))}
 	result = listElementsToStrings(list)
 	assert.Nil(t, result)
+}
+
+// TestManagedIdentityAuth uses a local App Service managed identity endpoint, because the address of the
+// virtual machine endpoint (IMDS) can't be changed.
+func TestManagedIdentityAuth(t *testing.T) {
+	getToken := func(t *testing.T, clientID string, handler http.HandlerFunc) (azcore.AccessToken, error) {
+		t.Helper()
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		t.Setenv("IDENTITY_ENDPOINT", srv.URL)
+		t.Setenv("IDENTITY_HEADER", "header")
+
+		data := &AlzModel{}
+		data.ClientID = types.StringValue(clientID)
+		data.AuxiliaryTenantIDs = types.ListNull(types.StringType)
+		data.UseMSI = types.BoolValue(true)
+		data.UseCLI = types.BoolValue(false)
+
+		opts, err := data.AuthOption(t.Context(), azcore.ClientOptions{Retry: authRetryOptions(data)})
+		require.NoError(t, err)
+		cred, err := aztfauth.NewCredential(opts)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		return cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
+	}
+
+	t.Run("uses the managed identity", func(t *testing.T) {
+		clientID := "00000000-0000-0000-0000-000000000001"
+		token, err := getToken(t, clientID, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, clientID, r.URL.Query().Get("client_id"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"access_token":"msi","expires_on":"%d","token_type":"Bearer"}`, time.Now().Add(time.Hour).Unix())
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "msi", token.Token)
+	})
+
+	t.Run("fails if the endpoint is unavailable", func(t *testing.T) {
+		var requests atomic.Int32
+		_, err := getToken(t, "00000000-0000-0000-0000-000000000002", func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Retry-After-Ms", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		require.ErrorContains(t, err, "ManagedIdentityCredential")
+		assert.LessOrEqual(t, requests.Load(), int32(10))
+	})
 }

@@ -3,6 +3,7 @@ package aztfschema
 import (
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -486,4 +487,27 @@ func Test_setDefaultValueFromStructTags_BoolField(t *testing.T) {
 			t.Fatalf("expected preset true to remain, got %v", m.Enabled)
 		}
 	})
+}
+
+func Test_AuthOption_UseMSI(t *testing.T) {
+	tests := map[string]struct {
+		useMSI types.Bool
+		want   bool
+	}{
+		"true":  {useMSI: types.BoolValue(true), want: true},
+		"false": {useMSI: types.BoolValue(false), want: false},
+		"null":  {useMSI: types.BoolNull(), want: false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := &AuthModel{UseMSI: tc.useMSI, AuxiliaryTenantIDs: types.ListNull(types.StringType)}
+			opts, err := m.AuthOption(t.Context(), azcore.ClientOptions{})
+			if err != nil {
+				t.Fatalf("AuthOption: %v", err)
+			}
+			if opts.UseMSI != tc.want {
+				t.Fatalf("expected UseMSI=%t, got %t", tc.want, opts.UseMSI)
+			}
+		})
+	}
 }
